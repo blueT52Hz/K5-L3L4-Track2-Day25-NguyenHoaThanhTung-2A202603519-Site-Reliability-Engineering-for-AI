@@ -50,11 +50,23 @@ Ban đầu, 35/36 request của `shop` thành công nhưng chỉ 4/36 nhận đ�
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1.** Đầu gối trước và sau, goodput theo offered: _(điền)_
+**D1.** Đầu gối trước và sau, goodput theo offered:
 
-**D2.** Kiểm Little's law: _(điền)_
+| Tải gửi vào | Goodput starter | Goodput sau CP3 |
+|---:|---:|---:|
+| 4 | 3,50 | 3,50 |
+| 8 | 6,33 | 6,33 |
+| 12 | 11,83 | 11,50 |
+| 16 | 16,17 | 15,67 |
+| 20 | 6,83 | 15,50 |
+| 24 | 7,00 | 15,67 |
+| 28 | 3,17 | 16,17 |
 
-**D3.** Số replica cho 60 req/s và giả định: _(điền)_
+Mình xác định đầu gối là bậc tải đầu tiên có good_rate dưới 99%. Đầu gối của starter là 16 request/giây, còn sau CP3 là 12 request/giây. Policy sau CP3 bắt đầu từ chối một số request sớm hơn nhưng giữ được goodput khi tải cao. Ở bậc 28 request/giây, starter xử lý thành công cả 177 request nhưng chỉ 19 request đạt ngưỡng TTFT 800 ms. Sau CP3, 97/177 request thành công và cả 97 đều đạt ngưỡng. Vì vậy, goodput ở bậc này tăng từ 3,17 lên 16,17 request/giây (results/before/ramp.csv, results/ramp.csv).
+
+**D2.** Kiểm Little's law: Mình dùng định luật Little L = λ × W. Khi cả 6 slot của provider đều bận, thông lượng tối đa ước tính là λ ≈ 6 / W. Từ 137 request thành công trong results/baseline.requests.jsonl, mình đo được total_ms trung bình là 409,22 ms, tức khoảng 0,409 giây/request. Công suất ước tính là 6 / 0,409 ≈ 14,66 request/giây. Goodput đỉnh đo được trong results/ramp_meta.json là 16,17 request/giây. Hai giá trị chênh khoảng 10%. Phép tính chỉ là ước lượng vì total_ms ở gateway có thể bao gồm thời gian chờ và chi phí HTTP, còn goodput đỉnh được đo trong một bậc tải dài 6 giây.
+
+**D3.** Số replica cho 60 req/s và giả định: Mình chọn triển khai ban đầu 8 replica provider và 8 replica gateway, theo giả định mỗi gateway ghép với một provider 6 slot và bộ cân bằng tải chia đều request. Trong results/ramp.csv, một cặp gateway–provider đạt good_rate = 100% ở tải gửi vào 8 request/giây; tại 12 request/giây, tỷ lệ này giảm còn 97,18%. Lấy 8 request/giây làm mốc, mình cần ceil(60 / 8) = 8 cặp. Mỗi cặp khi đó nhận trung bình 7,5 request/giây. Ước tính này giả định request có độ dài tương tự bài đo, hạn mức theo tenant được điều chỉnh cho tải mới và không có nút thắt dùng chung. Số gateway dựa trên giả định ghép cặp 1:1 vì bài lab chưa đo riêng công suất gateway. Mình sẽ kiểm chứng bằng lượt tải 60 request/giây trên toàn cụm trước khi kết luận hệ thống đạt SLO.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
