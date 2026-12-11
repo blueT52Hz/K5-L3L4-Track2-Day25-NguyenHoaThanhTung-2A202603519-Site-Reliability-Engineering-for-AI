@@ -19,8 +19,8 @@ import time
 # --------------------------------------------------------------------------
 CONFIG = {
     "primary_model": "main-large",
-    "fallback_model": None,          # e.g. "fallback-small"; None = no fallback
-    "max_attempts": 1,               # total tries per model (1 = no retry)
+    "fallback_model": "fallback-small",          # e.g. "fallback-small"; None = no fallback
+    "max_attempts": 2,               # total tries per model (1 = no retry)
     "request_timeout_s": 10.0,       # per provider call
     "max_inflight": 1000,            # gateway concurrency cap (C)
     "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
@@ -40,32 +40,62 @@ def backoff_delay(attempt: int, retry_after_s: float | None, rng: random.Random)
     else None. TODO: exponential backoff with full jitter, honour retry-after,
     and cap the delay so a retry never blows the TTFT SLO on its own.
     """
-    return 0.0
+    delay_cap_s = min(0.4, 0.05 * 2 ** (attempt - 1))
+    delay_s = rng.uniform(0.0, delay_cap_s)
+    return max(delay_s, retry_after_s or 0.0)
 
 
 def is_retryable(status: int) -> bool:
     """Which provider statuses are worth retrying? TODO: decide and justify."""
-    return False
+    return status == 503
 
 
 # --------------------------------------------------------------------------
 # B2 · Circuit breaker (one instance per model)
 # --------------------------------------------------------------------------
 class CircuitBreaker:
-    """TODO: closed -> open after N consecutive failures -> half-open after
-    `reset_s` (let one probe through) -> closed on success / open on failure.
-    The starter never opens, so every request keeps hammering a dead model."""
-
     def __init__(self, failure_threshold: int, reset_s: float):
         self.failure_threshold = failure_threshold
         self.reset_s = reset_s
         self.state = "closed"
+        self.failures = 0
+        self.opened_at = 0.0
+        self.lock = threading.Lock()
+
+        # Phân biệt kết quả của request cũ với lượt thăm dò hiện tại.
+        self.generation = 0
+        self.request_context = threading.local()
 
     def allow(self) -> bool:
-        return True
+        with self.lock:
+            if self.state == "open":
+                if time.monotonic() - self.opened_at < self.reset_s:
+                    return False
+                self.state = "half-open"
+            elif self.state == "half-open":
+                # Một request khác đang thăm dò model.
+                return False
+
+            self.request_context.generation = self.generation
+            return True
 
     def record(self, success: bool) -> None:
-        pass
+        with self.lock:
+            if getattr(self.request_context, "generation", None) != self.generation:
+                return
+
+            if success:
+                self.failures = 0
+                if self.state == "half-open":
+                    self.state = "closed"
+                    self.generation += 1
+                return
+
+            self.failures += 1
+            if self.state == "half-open" or self.failures >= self.failure_threshold:
+                self.state = "open"
+                self.opened_at = time.monotonic()
+                self.generation += 1
 
 
 # --------------------------------------------------------------------------

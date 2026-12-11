@@ -18,12 +18,16 @@ Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 
 | Thay đổi | errors: success / p95 / amp | outage: success / p95 / amp | ratelimit: success / p95 / amp |
 |---|---|---|---|
-| starter (`results/before/chaos.json`) | _(điền)_ | _(điền)_ | _(điền)_ |
-| _(điền)_ | _(điền)_ | _(điền)_ | _(điền)_ |
+| starter (`results/before/chaos.json`) | 0.7681 / 172.0 ms / 1.0 | 0.0 / N/A / 1.0 | 0.8519 / 187.0 ms / 1.0 |
+| Retry 503, tối đa 2 lượt/model | 0.913 / 187.0 ms / 1.188 | 0.0 / N/A / 2.0 | 0.8519 / 188.0 ms / 1.0 |
+| Retry 503 + full jitter | 0.942 / 219.0 ms / 1.232 | 0.0 / N/A / 2.0 | 0.8519 / 203.0 ms / 1.0 |
+| Retry 503 + full jitter + fallback | 1.0 / 203.0 ms / 1.29 | 1.0 / 141.0 ms / 3.0 | 0.8519 / 203.0 ms / 1.16 |
+| Retry 503 + full jitter + fallback + circuit breaker | 1.0 / 203.0 ms / 1.29 | 1.0 / 125.0 ms / 1.203 | 0.8519 / 218.0 ms / 1.074 |
 
-**B2.** Status được retry và lý do: _(điền)_
+**B2.** Status được retry và lý do: Mình chỉ retry trên cùng model khi provider trả về HTTP 503, vì dịch vụ có thể tạm thời quá tải và phục hồi ở lần gọi sau. Mình giới hạn một lần thử lại với full jitter để tránh nhiều request cùng gửi lại một lúc. Với 400 (request không hợp lệ) và 401 (xác thực thất bại), gửi lại nguyên request vẫn giữ nguyên nguyên nhân lỗi và tạo thêm tải cho provider. Với 429, provider đã báo chạm giới hạn tốc độ, nên chính sách hiện tại bỏ qua lượt retry trên cùng model. Nếu còn model dự phòng, gateway có thể chuyển sang model đó.
 
-**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`: _(điền)_
+**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`: 
+Khi provider trả về 429, mình chọn bỏ qua lượt retry trên cùng model để ưu tiên thời gian phản hồi. Trong lab, retry-after tối thiểu là 1 giây. Nếu chờ rồi thử lại, request có thể thành công khi hạn mức được cấp lại, nhưng riêng thời gian chờ 1.000 ms đã vượt mục tiêu TTFT 800 ms cho request đó. Trong lượt ratelimit ở results/chaos.json, 69/81 request thành công (85,19%), 12 request kết thúc với 429 và p95 TTFT của các request thành công là 218 ms. Mình chấp nhận tỷ lệ thành công thấp hơn mục tiêu 99% trong kịch bản này để tránh kéo dài thời gian chờ của người dùng.
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
