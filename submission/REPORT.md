@@ -1,6 +1,6 @@
 # Báo cáo Day 25: SRE cho dịch vụ LLM
 
-Họ tên: _(điền)_ · MSSV: _(điền)_ · Máy đo (CPU, số lõi, OS, Python): _(điền)_
+Họ tên: Nguyễn Hoa Thanh Tùng · MSSV: 2A202603519 · Máy đo (CPU, số lõi, OS, Python): Intel Xeon E5-2682 v4 @ 2.50 GHz, 16 lõi / 32 luồng, Windows 10 Pro 22H2 (build 19045), Python 3.12.5 (64-bit).
 
 Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 
@@ -70,12 +70,26 @@ Mình xác định đầu gối là bậc tải đầu tiên có good_rate dư�
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
-**E1.** Ngưỡng và % budget mỗi rule: _(điền)_
+**E1.** Ngưỡng và % budget mỗi rule: Mình tính phần trăm ngân sách lỗi 30 ngày theo công thức burn_rate × thời lượng cửa sổ dài / 720 giờ × 100%, giả sử lưu lượng đều. Với page-fast, burn rate 14,4 duy trì trong 1 giờ sẽ tiêu 2% ngân sách. Với page-slow, burn rate 6 trong 6 giờ sẽ tiêu 5%. Với ticket-chronic, burn rate 1 trong 72 giờ sẽ tiêu 10%. Mình dùng cửa sổ dài để nhận biết lỗi đã kéo dài đủ lâu và cửa sổ ngắn để xác nhận lỗi vẫn tiếp diễn. Trong lượt mô phỏng, hai sự cố cần page đều được phát hiện, chronic chỉ tạo ticket và số page nhiễu bằng 0 (submission/alerts.json, results/alerts.json).
 
-**E2.** Runbook cảnh báo page nhanh: _(điền)_
+**E2.** Runbook cảnh báo page nhanh: 1. Xác nhận cảnh báo. Khi nhận page-fast, mình ghi giờ nhận cảnh báo và kiểm tra burn rate ở cả cửa sổ 60 phút và 5 phút. Với SLO khả dụng 99%, ngưỡng burn rate 14,4 tương ứng tỷ lệ lỗi 14,4%. Mình xem tổng số request, tỷ lệ lỗi và tenant bị ảnh hưởng trong cùng khoảng thời gian.
 
-**E3.** Postmortem sự cố `fast_burn` (≤ 1 trang): _(điền)_
+2. Khoanh vùng. Mình nhóm log request theo tenant, status và reason. tenant_rate_limit cho biết gateway đã giới hạn tenant; shed cho biết gateway đã từ chối sớm vì quá tải; provider_503 là dấu hiệu lỗi từ provider. Mình chọn một request lỗi, dùng correlation_id để tìm span có cùng trace_id, rồi kiểm tra attempts, model và fallback.
+
+3. Giảm tác động. Nếu lỗi tập trung ở model chính, mình kiểm tra circuit breaker và tình trạng model dự phòng trước khi chuyển thêm tải sang fallback. Nếu một tenant chiếm phần lớn tải, mình siết bucket của tenant đó. Nếu gateway vẫn quá tải, mình dùng max_inflight để giới hạn số request đang xử lý. Sau mỗi thay đổi, mình kiểm tra lại tỷ lệ lỗi, good_rate và p95 TTFT của tenant bị ảnh hưởng trước khi thực hiện thay đổi kế tiếp.
+
+4. Chuyển cấp và đóng sự cố. Mình báo người phụ trách provider ngay nếu cả model chính và fallback đều lỗi. Nếu đã áp dụng biện pháp giảm thiểu mà tỷ lệ lỗi trong cửa sổ 5 phút vẫn tăng, mình gọi thêm người trực SRE. Mình đóng sự cố khi cảnh báo đã ngừng, tỷ lệ lỗi 5 phút trở về dưới 1% và duy trì qua hai cửa sổ 5 phút liên tiếp. Mình ghi lại thời điểm phục hồi, biện pháp có tác dụng và phần ngân sách lỗi đã tiêu.
+
+**E3.** Postmortem sự cố `fast_burn` (≤ 1 trang): Tóm tắt và tác động. Sự cố fast_burn kéo dài 60 phút với tỷ lệ lỗi mô phỏng 25%. Trong một giờ, sự cố tiêu 4,66% ngân sách lỗi của cả chu kỳ 30 ngày.
+
+Timeline. Phút 7.800, tỷ lệ lỗi bắt đầu tăng. Phút 7.834, hệ thống phát page, sau 34 phút kể từ khi sự cố bắt đầu. Phút 7.860, giai đoạn lỗi mô phỏng kết thúc.
+
+Nguyên nhân giả định. Một khả năng là provider của model chính trả lỗi tạm thời trên một phần lưu lượng. Để kiểm chứng, mình cần đối chiếu tỷ lệ lỗi theo model và reason trong khoảng sự cố, rồi kiểm tra các span tương ứng. Dữ liệu replay chỉ cho biết tỷ lệ lỗi tổng hợp nên nguyên nhân này vẫn là giả thuyết.
+
+Điều làm tốt và điểm cần cải thiện. Cảnh báo phát hiện fast_burn, đồng thời tránh gọi người trực vì blip. Toàn bộ lượt replay có noise_pages = 0. Điểm cần cải thiện là độ trễ phát hiện: đến khi phát page, 34 trong 60 phút sự cố đã trôi qua.
+
+Việc tiếp theo. Người phụ trách cảnh báo SRE sẽ thử các cặp cửa sổ trên cùng bộ replay 30 ngày, so sánh với mốc phát hiện 34 phút và kiểm tra noise_pages trước khi đổi luật. Người phụ trách gateway sẽ bổ sung biểu đồ lỗi theo model và reason, kèm liên kết từ request sang trace để người trực kiểm chứng giả thuyết provider ngay khi nhận cảnh báo.
 
 ## Ghi chú dùng AI
 
-_(điền)_
+Mình dùng ChatGPT (Codex) để giải thích yêu cầu từng checkpoint. Mình trực tiếp chỉnh sửa policy, chạy các kịch bản trên máy và dùng kết quả thực đo để hoàn thiện bài.
