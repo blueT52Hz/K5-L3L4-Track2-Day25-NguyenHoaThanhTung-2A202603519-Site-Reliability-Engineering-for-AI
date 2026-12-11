@@ -31,11 +31,22 @@ Khi provider trả về 429, mình chọn bỏ qua lượt retry trên cùng mod
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: _(điền)_
+**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`
 
-**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: _(điền)_
+Provider có 6 slot và công suất ước tính khoảng 15 request/giây, tương đương khoảng 0,4 giây phục vụ mỗi request khi các slot đều bận. Mình chọn `tenant_rate_per_s = 8` cho mỗi tenant. Khi `noisy` gửi 30 request/giây còn `shop` gửi trung bình 5 request/giây, tải được nhận về lâu dài dự kiến khoảng 8 + 5 = 13 request/giây, thấp hơn công suất ước tính. Mình chọn `tenant_burst = 6` để một tenant có bucket đầy được gửi ngay một cụm tối đa 6 request, tương ứng số slot của provider. Trong lượt chỉ bật token bucket, cả 36 request của `shop` đều thành công với TTFT trong ngưỡng 800 ms (`results/bucket/fairness.json`).
 
-**C3.** Token bucket khi có nhiều replica và bản production: _(điền)_
+**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau
+
+| Lượt đo | good_rate của shop | p95 TTFT của shop | good_rate của noisy | p95 TTFT của noisy |
+|---|---:|---:|---:|---:|
+| Ban đầu (`results/before/fairness.json`) | 11,11% | 9.953 ms | 5,57% | 9.922 ms |
+| Chỉ bật token bucket (`results/bucket/fairness.json`) | 100% | 375 ms | 27,87% | 375 ms |
+| Thêm load shedding (`results/fairness.json`) | 100% | 297 ms | 27,21% | 219 ms |
+
+Ban đầu, 35/36 request của `shop` thành công nhưng chỉ 4/36 nhận được token đầu tiên trong 800 ms. Token bucket đã giúp cả 36/36 request đạt ngưỡng. Mình đặt thêm `max_inflight = 10` để gateway trả 503 sớm khi đã có 10 request đang xử lý. Một request bị từ chối sớm sẽ tránh được thời gian chờ và giảm áp lực lên hàng đợi của các request đã nhận. Trong lượt cuối, `shop` vẫn đạt 36/36. Trong 305 request của `noisy`, có 83 request thành công, 220 request nhận 429 và 2 request nhận 503 do load shedding (`results/fairness.requests.jsonl`).
+
+**C3.** Token bucket khi có nhiều replica và bản production: Khi gateway chạy 3 replica, mỗi replica giữ một token bucket riêng cho cùng tenant. Với cấu hình hiện tại, nếu request được phân bố đều, giới hạn tổng có thể tăng từ 8 lên 24 request/giây và burst có thể tăng từ 6 lên 18 request. Trong production, mình sẽ lưu trạng thái bucket theo tenant trong Redis để các replica cùng dùng một hạn mức. Mình dùng một Lua script để nạp lại, kiểm tra và trừ token trong một thao tác nguyên tử, tránh trường hợp hai replica cùng tiêu phần hạn mức còn lại. Với dịch vụ LLM, mình cũng sẽ tính hạn mức theo số token đầu vào và đầu ra vì hai request có thể tiêu tốn tài nguyên rất khác nhau. Khi nhận request, mình có thể tính ngay token đầu vào, tạm giữ hạn mức cho đầu ra rồi đối soát theo số token thực tế khi sinh xong.
+
 
 ## Phần D: Capacity, đầu gối, Little's law
 
